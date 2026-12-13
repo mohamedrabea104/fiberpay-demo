@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FiberPay — Payment links on Fiber Network (demo)</title>
+<meta name="description" content="FiberPay: payment links for small merchants in Egypt/MENA, paid in RUSD over Fiber Network (Nervos CKB). Hackathon demo.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>FiberPay 🧾</h1>
+  <p class="sub">Payment links for small merchants — paid in RUSD (testnet USD stablecoin) over <strong>Fiber Network</strong> (Nervos CKB payment channels). Confirmation in seconds, near-zero fees, no bank account.</p>
+  <div class="card health">🌐 <strong>Hosted interface demo.</strong> This page runs the full merchant → customer flow in your browser with a <strong>simulated</strong> payment step. The real Fiber-connected flow (live fnn nodes, real RUSD invoice + payment on Fiber testnet) is shown in the demo video and runs locally from the repo. Testnet only — no real money.</div>
+
+  <div id="merchant-view">
+    <div class="card">
+      <h2 style="margin-top:0">Merchant — create a payment link</h2>
+      <form id="create-form">
+        <label for="amount">Amount (RUSD)</label>
+        <input id="amount" type="number" min="0.01" max="1000" step="0.01" value="5.00" required>
+        <label for="desc">Description</label>
+        <input id="desc" type="text" maxlength="120" value="2x koshary — takeaway" required>
+        <button type="submit">Create link + QR</button>
+      </form>
+      <div id="created" style="display:none">
+        <div class="row"><span>Share this link:</span><span class="badge unpaid" id="created-status">UNPAID</span></div>
+        <p><a class="linkline" id="created-url" href="#" target="_blank" rel="noopener"></a></p>
+        <div class="qr" id="created-qr" style="display:flex;align-items:center;justify-content:center"></div>
+        <p class="small">Customer scans the QR or opens the link and pays. Open the link (same browser) and pay — this dashboard flips to <strong>PAID</strong> instantly, exactly as it does against the real Fiber nodes in the video.</p>
+        <p class="mono" id="created-invoice"></p>
+      </div>
+    </div>
+    <h2>Payments</h2>
+    <div id="list"><p class="small">No links yet — create one above.</p></div>
+    <p class="small">Team CryptoTiTans (Mohamed Rabea) · “Show Me the Use Case: Fiber Network Product Hackathon” · Real vs simulated is documented in the submission: invoice creation, the RUSD payment and Paid confirmation are real on Fiber testnet in the local build; merchant/customer identities are operator-run demo nodes; EGP amounts are display-only.</p>
+  </div>
+
+  <div id="pay-view" style="display:none">
+    <p class="sub">Demo Corner Store — Cairo</p>
+    <div class="card" style="text-align:center">
+      <div class="amount" id="pay-amount"></div>
+      <p id="pay-desc"></p>
+      <span class="badge unpaid" id="pay-status">UNPAID</span>
+    </div>
+    <button id="pay-btn">Pay</button>
+    <p class="small">Demo: in the full product your own Fiber wallet pays here. In this hosted interface the payment step is simulated in-browser; the video shows the same step executed by a real payer fnn node over Fiber testnet. No real money.</p>
+    <div id="done" style="display:none">
+      <div class="card">
+        <h2 style="margin-top:0">✅ Payment confirmed</h2>
+        <p>The merchant has been paid. On Fiber testnet this confirms off-chain in seconds.</p>
+        <p class="mono" id="done-hash"></p>
+        <p class="small" id="done-time"></p>
+      </div>
+    </div>
+    <p><a class="linkline" href="./">← Back to merchant dashboard</a></p>
+  </div>
+</main>
+<script src="qrcode.min.js"></script>
+<script>
+const $=(s)=>document.querySelector(s);
+const esc=(s)=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store={
+  all(){try{return JSON.parse(localStorage.getItem('fiberpay-links')||'[]')}catch{return[]}},
+  save(l){localStorage.setItem('fiberpay-links',JSON.stringify(l))},
+  get(id){return this.all().find(l=>l.id===id)},
+  put(link){const l=this.all().filter(x=>x.id!==link.id);l.unshift(link);this.save(l)}
+};
+const hex=(n)=>[...crypto.getRandomValues(new Uint8Array(n))].map(b=>b.toString(16).padStart(2,'0')).join('');
+
+function drawQr(el,text){el.innerHTML="";new QRCode(el,{text,width:204,height:204,correctLevel:QRCode.CorrectLevel.M})}
+
+function payUrl(link){
+  const u=new URL(location.href);u.search='';u.hash='';
+  u.searchParams.set('pay',link.id);
+  u.searchParams.set('a',link.amountRusd);
+  u.searchParams.set('d',link.description);
+  return u.toString();
+}
+
+function renderList(){
+  const links=store.all();
+  $('#list').innerHTML=links.length?links.map(l=>`
+    <div class="card">
+      <div class="row"><strong>${Number(l.amountRusd).toFixed(2)} RUSD</strong><span class="badge ${l.status}">${l.status.toUpperCase()}</span></div>
+      <p>${esc(l.description)}</p>
+      <p><a class="linkline" href="${payUrl(l)}" target="_blank" rel="noopener">${payUrl(l)}</a></p>
+      <p class="mono">${l.paymentHash||''}</p>
+      <p class="small">${new Date(l.createdAt).toLocaleString()}${l.paidAt?' · paid '+new Date(l.paidAt).toLocaleString():''}</p>
+    </div>`).join(''):'<p class="small">No links yet — create one above.</p>';
+}
+
+let watchId=null;
+$('#create-form').addEventListener('submit',(e)=>{
+  e.preventDefault();
+  const link={id:hex(4),amountRusd:Number($('#amount').value),description:$('#desc').value.slice(0,120),
+    invoiceAddress:'fibt1demo'+hex(24),paymentHash:'0x'+hex(32),status:'unpaid',createdAt:Date.now()};
+  store.put(link);watchId=link.id;
+  $('#created').style.display='block';
+  const url=payUrl(link);
+  $('#created-url').href=url;$('#created-url').textContent=url;
+  drawQr($('#created-qr'),url);
+  $('#created-invoice').textContent='Invoice (demo): '+link.invoiceAddress;
+  $('#created-status').textContent='UNPAID';$('#created-status').className='badge unpaid';
+  renderList();
+});
+setInterval(()=>{
+  if($('#merchant-view').style.display==='none')return;
+  renderList();
+  if(watchId){const l=store.get(watchId);if(l){$('#created-status').textContent=l.status.toUpperCase();$('#created-status').className='badge '+l.status}}
+},1500);
+
+/* Pay view */
+const q=new URLSearchParams(location.search);
+if(q.get('pay')){
+  $('#merchant-view').style.display='none';$('#pay-view').style.display='block';
+  const id=q.get('pay');
+  let link=store.get(id)||{id,amountRusd:Number(q.get('a')||0),description:q.get('d')||'FiberPay payment',status:'unpaid',createdAt:Date.now(),paymentHash:'0x'+hex(32)};
+  store.put(link);
+  const show=()=>{
+    $('#pay-amount').textContent=Number(link.amountRusd).toFixed(2)+' RUSD';
+    $('#pay-desc').textContent=link.description;
+    const b=$('#pay-status');b.textContent=link.status.toUpperCase();b.className='badge '+link.status;
+    const btn=$('#pay-btn');
+    btn.disabled=link.status!=='unpaid';
+    btn.textContent=link.status==='paid'?'Paid ✓':link.status==='paying'?'Sending payment over Fiber…':`Pay ${Number(link.amountRusd).toFixed(2)} RUSD`;
+    if(link.status==='paid'){$('#done').style.display='block';$('#done-hash').textContent='Payment hash: '+link.paymentHash;$('#done-time').textContent=link.paidAt?'Paid '+new Date(link.paidAt).toLocaleString():''}
+  };
+  show();
+  $('#pay-btn').addEventListener('click',()=>{
+    link.status='paying';store.put(link);show();
+    setTimeout(()=>{link.status='paid';link.paidAt=Date.now();store.put(link);show()},1600);
+  });
+  setInterval(()=>{const l=store.get(id);if(l&&l.status!==link.status){link=l;show()}},1000);
+}
+renderList();
+</script>
+</body>
+</html>
